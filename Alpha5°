@@ -1,0 +1,154 @@
+#include <Arduino.h>
+
+enum StateA1 { a11, a12, a13, a14 };
+enum StateA2 { a21, a22, a23, a24 };
+
+StateA1 SA1 = a11; 
+StateA2 SA2 = a21;
+
+uint16_t tStartA1, tStartA2, tStartB1, tStartB2, tStartC1, tStartC2;
+uint16_t alpha = 6667;
+uint16_t kA1 = 0, kA2 = 0;
+uint16_t C = 0, m1 = 0, m2 = 0;
+const uint16_t T = 100;
+const uint16_t n = 3;
+uint8_t lastA = 1, lastB = 1, lastC = 1;
+
+#define T1_ON  PORTE |= (1 << PE4)
+#define T1_OFF PORTE &= ~(1 << PE4)
+#define T2_ON  PORTE |= (1 << PE3)
+#define T2_OFF PORTE &= ~(1 << PE3)
+#define READ_DIS (PINC & (1 << PC4))
+
+volatile uint16_t offA1 = 0, offA2 = 0;
+
+void setupTimer1() 
+{
+  TCCR1A = 0;
+  TCCR1B = 0;
+  TCCR1B |= (1 << CS11);
+}
+
+ISR(TIMER1_COMPA_vect) 
+{
+  uint16_t now = TCNT1;
+  if (offA1 && (int16_t)(now - offA1) >= 0) { T1_OFF; offA1 = 0; }
+  if (offA2 && (int16_t)(now - offA2) >= 0) { T2_OFF; offA2 = 0; }
+  
+  uint16_t next = 0xFFFF;
+  if (offA1) next = offA1;
+  if (offA2 && (int16_t)(offA2 - next) < 0) next = offA2;
+  
+  if (next != 0xFFFF) OCR1A = next;
+  else TIMSK1 &= ~(1 << OCIE1A);
+}
+
+void setup() 
+{
+  DDRD &= ~((1 << PD3) | (1 << PD2) | (1 << PD1));
+  PORTD |= (1 << PD3) | (1 << PD2) | (1 << PD1);
+  DDRE |= (1 << PE4) | (1 << PE3) | (1 << PE5);
+  DDRG |= (1 << PG5);
+  DDRH |= (1 << PH3) | (1 << PH4);
+  DDRC &= ~(1 << PC4);
+  PORTC |= (1 << PC4);
+  setupTimer1();
+}
+
+void loop() 
+{
+  static uint32_t lastAdc = 0;
+  C = 1;
+  
+  /*if(micros()-lastAdc>1000)
+  {
+    lastAdc=micros();
+    C=((uint32_t)analogRead(A0)*10UL)/1023UL;
+  }*/
+
+  uint8_t curA = (PIND & (1 << PD3)) ? 1 : 0;
+  uint8_t DIS = READ_DIS ? 1 : 0;
+  uint16_t now = TCNT1;
+
+  if (DIS == 1) 
+  {
+    T1_OFF;
+    T2_OFF;
+    SA1 = a11;
+    SA2 = a21;
+    kA1 = 0;
+    kA2 = 0;
+    lastA = curA;
+    return;
+  }
+
+  // State Machine cho SA1
+  switch (SA1) 
+  {
+    case a11: 
+      if (curA == 0 && lastA == 1) 
+      {
+        m1++;
+        if (m1 <= C) SA1 = a12;
+        else SA1 = a11;
+        if (m1 >= 10) m1 = 0;
+      }
+      break;
+    case a12: 
+      tStartA1 = now; 
+      SA1 = a13; 
+      break;
+    case a13:
+      if ((uint16_t)(now - tStartA1) >= 2 * (0 + kA1 * T)) 
+      {
+        T1_ON;
+        SA1 = a14;
+      }
+      break;
+    case a14:
+      if ((uint16_t)(now - tStartA1) >= 2 * (200 + kA1 * T)) 
+      {
+        T1_OFF;
+        kA1++;
+        if (kA1 >= n) { kA1 = 0; SA1 = a11; }
+        else SA1 = a13;
+      }
+      break;
+  }
+
+  // State Machine cho SA2
+  switch (SA2) 
+  {
+    case a21: 
+      if (curA == 1 && lastA == 0) 
+      {
+        m2++;
+        if (m2 <= C) SA2 = a22;
+        else SA2 = a21;
+        if (m2 >= 10) m2 = 0;
+      } 
+      break;
+    case a22: 
+      tStartA2 = now; 
+      SA2 = a23; 
+      break;
+    case a23:
+      if ((uint16_t)(now - tStartA2) >= 2 * (kA2 * T)) 
+      {
+        T2_ON;
+        SA2 = a24;
+      }
+      break;
+    case a24:
+      if ((uint16_t)(now - tStartA2) >= 2 * (200 + kA2 * T)) 
+      {
+        T2_OFF;
+        kA2++;
+        if (kA2 >= n) { kA2 = 0; SA2 = a21; }
+        else SA2 = a23;
+      }
+      break;
+  }
+
+  lastA = curA;
+}
